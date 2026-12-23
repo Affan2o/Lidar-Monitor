@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiDAR Area Monitor</title>
+<style>
+  :root {
+    --bg: #0f1418; --panel: #171e24; --line: #26313a; --text: #dbe3ea; --muted: #8696a3;
+    --accent: #4fb3a9; --new: #ff5a4e; --persist: #f2b33d; --removed: #8a96a0; --ok: #57c27a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+           padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 16px; margin: 0 12px 0 0; font-weight: 600; letter-spacing: .02em; }
+  .pill { padding: 3px 10px; border-radius: 999px; background: #22303a; color: var(--muted); font-size: 12px; }
+  .pill.busy { background: #24413e; color: var(--accent); }
+  .pill.err { background: #47221f; color: #ff9b91; }
+  .spacer { flex: 1; }
+  select, button { background: #1e272f; color: var(--text); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); color: #062421; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .tabs button.on { border-color: var(--accent); color: var(--accent); }
+  #alert { display: none; padding: 8px 16px; background: #3a2a14; color: #ffd28a; border-bottom: 1px solid #5a4220; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; padding: 12px 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 10px 12px; color: var(--muted);
+             border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  .card h2 .spacer { flex: 1; }
+  #viewWrap { position: relative; height: 62vh; min-height: 380px; }
+  #view { width: 100%; height: 100%; display: block; cursor: grab; border-radius: 0 0 10px 10px; }
+  #legend { position: absolute; left: 10px; bottom: 10px; font-size: 12px; color: var(--muted);
+            background: #0f1418cc; padding: 6px 8px; border-radius: 6px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; vertical-align: -1px; }
+  #viewInfo { position: absolute; right: 10px; top: 10px; font-size: 12px; color: var(--muted);
+              background: #0f1418cc; padding: 6px 8px; border-radius: 6px; text-align: right; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+  .metric { background: var(--panel); padding: 10px 12px; }
+  .metric .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .metric .l { font-size: 12px; color: var(--muted); }
+  #entities { max-height: 34vh; overflow: auto; }
+  .ent { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .ent b { font-variant-numeric: tabular-nums; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; margin-right: 6px; font-weight: 600; }
+  .tag.new { background: var(--new); color: #200; }
+  .tag.persisting { background: var(--persist); color: #221800; }
+  .tag.removed { background: var(--removed); color: #111; }
+  .muted { color: var(--muted); }
+  .bottom { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  #chart { width: 100%; height: 220px; display: block; }
+  #history { max-height: 260px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child, td.l { text-align: left; }
+  th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 500; }
+  tr.row { cursor: pointer; } tr.row:hover { background: #1d262e; } tr.sel { background: #1f3330 !important; }
+  tr.fail td { color: #ff9b91; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  @media (max-width: 1000px) { main, .bottom { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>LiDAR Area Monitor</h1>
+  <div class="tabs" id="tabs"></div>
+  <span class="pill" id="status">connecting…</span>
+  <span class="spacer"></span>
+  <label class="muted">Scan every
+    <select id="interval">
+      <option value="5">5 min</option><option value="15">15 min</option>
+      <option value="30">30 min</option><option value="60">1 hour</option>
+    </select>
+  </label>
+  <button class="primary" id="scanNow">Scan now</button>
+</header>
+<div id="alert"></div>
+
+<main>
+  <section class="card">
+    <h2>
+      <span id="viewTitle">Scan</span><span class="spacer"></span>
+      <select id="ref" title="What to compare this scan against">
+        <option value="baseline">vs baseline</option>
+        <option value="prev">vs previous scan</option>
+        <option value="1h">vs 1 hour earlier</option>
+        <option value="24h">vs 24 hours earlier</option>
+      </select>
+      <select id="proj">
+        <option value="top">Top view (X–Y)</option>
+        <option value="front">Front view (Y–Z)</option>
+        <option value="side">Side view (X–Z)</option>
+      </select>
+      <button id="resetView" title="Fit to data">Fit</button>
+    </h2>
+    <div id="viewWrap">
+      <canvas id="view"></canvas>
+      <div id="viewInfo"></div>
+      <div id="legend">
+        <span class="sw" style="background:#4fb3a9;margin-left:0"></span>unchanged
+        <span class="sw" style="background:#ff7a3d"></span>changed<span class="sw" style="background:#e8e05a"></span>surface moved
+        <span class="sw" style="background:var(--new)"></span>new entity
+        <span class="sw" style="background:var(--persist)"></span>persisting
+        <span class="sw" style="background:var(--removed)"></span>removed
+      </div>
+    </div>
+  </section>
+
+  <aside style="display:flex;flex-direction:column;gap:12px">
+    <section class="card">
+      <h2>Change summary <span class="spacer"></span><span id="refLabel" class="muted" style="font-weight:400"></span></h2>
+      <div class="metrics">
+        <div class="metric"><div class="v" id="mP95">–</div><div class="l">surface movement p95</div></div>
+        <div class="metric"><div class="v" id="mMax">–</div><div class="l">largest patch move (+ = toward sensor)</div></div>
+        <div class="metric"><div class="v" id="mChanged">–</div><div class="l">points changed</div></div>
+        <div class="metric"><div class="v" id="mTilt">–</div><div class="l">sensor tilt vs baseline</div></div>
+      </div>
+    </section>
+    <section class="card" style="flex:1">
+      <h2>Entities <span class="spacer"></span><span id="entCount" class="muted"></span></h2>
+      <div id="entities"><div class="empty">No scan selected</div></div>
+    </section>
+  </aside>
+
+  <div class="bottom">
+    <section class="card">
+      <h2>Trend <span class="spacer"></span>
+        <select id="metric">
+          <option value="p95_shift">Surface movement p95 (cm)</option>
+          <option value="max_shift">Largest patch move (cm)</option>
+          <option value="mean_shift">Surface movement mean (cm)</option>
+          <option value="changed_pct">Changed points vs baseline (%)</option>
+          <option value="changed_pct_prev">Changed vs previous scan (%)</option>
+          <option value="n_entities">Entities</option>
+          <option value="tilt_deg">Sensor tilt (°)</option>
+        </select>
+      </h2>
+      <canvas id="chart"></canvas>
+    </section>
+    <section class="card">
+      <h2>Scan history <span class="spacer"></span>
+        <button id="setBaseline" disabled>Use selected scan as baseline</button></h2>
+      <div id="history"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const S = { lidar: null, scans: [], selected: null, view: null, cam: null, status: null };
+const COL = { new: '#ff5a4e', persisting: '#f2b33d', removed: '#8a96a0' };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const post = (p, body) => api(p, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                   body: JSON.stringify(body || {}) });
+const fmtT = ts => new Date(ts * 1000).toLocaleString([], { day: '2-digit', month: 'short',
+                                                          hour: '2-digit', minute: '2-digit' });
+const cm = v => v == null ? '–' : (v * 100).toFixed(1) + ' cm';
+const n1 = (v, s = '') => v == null ? '–' : (+v).toFixed(1) + s;
+
+// ------------------------------------------------------------ status/poll --
+async function refreshStatus() {
+  try {
+    const s = await api('/api/status');
+    S.status = s;
+    if (!S.lidar) S.lidar = s.lidars[0].name;
+    $('tabs').innerHTML = s.lidars.length > 1 ? s.lidars.map(l =>
+      `<button class="${l.name === S.lidar ? 'on' : ''}" data-l="${l.name}">${l.name}</button>`).join('') : '';
+    $('interval').value = String(s.interval_minutes);
+    if (![...$('interval').options].some(o => o.value == s.interval_minutes))
+      $('interval').insertAdjacentHTML('beforeend', `<option value="${s.interval_minutes}" selected>${s.interval_minutes} min</option>`);
+    const pill = $('status');
+    if (s.scanning) { pill.className = 'pill busy'; pill.textContent = `scanning ${s.scanning}…`; }
+    else if (s.last_error) { pill.className = 'pill err'; pill.textContent = s.last_error; }
+    else {
+      const m = Math.max(0, Math.round((s.next_scan - s.now) / 60));
+      pill.className = 'pill'; pill.textContent = `next scan in ${m} min` + (s.simulate ? ' · SIMULATED' : '');
+    }
+    $('scanNow').disabled = !!s.scanning;
+    const cur = s.lidars.find(l => l.name === S.lidar);
+    const a = cur && cur.last && cur.last.alert;
+    $('alert').style.display = a ? 'block' : 'none';
+    if (a) $('alert').textContent = `⚠ ${S.lidar} latest scan: ${a}`;
+    const newest = cur && cur.last ? cur.last.id : null;
+    if (newest !== S.newest) { S.newest = newest; await refreshHistory(true); }
+  } catch (e) {
+    $('status').className = 'pill err'; $('status').textContent = 'server unreachable';
+  }
+}
+
+async function refreshHistory(selectNewest) {
+  S.scans = await api(`/api/scans?lidar=${encodeURIComponent(S.lidar)}&limit=500`);
+  renderHistory(); drawChart();
+  const firstGood = S.scans.find(r => r.ok && r.has_cloud);
+  if ((selectNewest || !S.selected) && firstGood) selectScan(firstGood.id);
+}
+
+function renderHistory() {
+  if (!S.scans.length) { $('history').innerHTML = '<div class="empty">No scans yet. Press “Scan now”.</div>'; return; }
+  const base = (S.status.lidars.find(l => l.name === S.lidar) || {}).baseline;
+  $('history').innerHTML = `<table><tr><th>Time</th><th>Points</th><th>Move p95</th>
+    <th>Changed</th><th>Entities</th><th>New</th><th>Alert</th></tr>` +
+    S.scans.map(r => r.ok ? `<tr class="row ${r.id === S.selected ? 'sel' : ''}" data-id="${r.id}" data-c="${r.has_cloud}">
+      <td>${fmtT(r.ts)}${base && base.scan_id === r.id ? ' <span class="tag persisting">BASE</span>' : ''}</td>
+      <td>${(r.points || 0).toLocaleString()}</td><td>${cm(r.p95_shift)}</td>
+      <td>${n1(r.changed_pct, '%')}</td><td>${r.n_entities ?? '–'}</td><td>${r.n_new ?? '–'}</td>
+      <td class="l muted">${r.alert || ''}</td></tr>`
+    : `<tr class="fail"><td>${fmtT(r.ts)}</td><td colspan="6" class="l">failed: ${r.error || ''}</td></tr>`).join('') + '</table>';
+}
+
+// ---------------------------------------------------------------- viewer --
+async function selectScan(id) {
+  S.selected = id; renderHistory(); $('setBaseline').disabled = false;
+  try {
+    const v = await api(`/api/scan/${id}?ref=${$('ref').value}`);
+    const keepCam = S.view && S.view.scan.id === id;
+    S.view = v; if (!keepCam) S.cam = null;
+    $('viewTitle').textContent = `${v.scan.lidar} · scan #${v.scan.id} · ${fmtT(v.scan.ts)}`;
+    $('refLabel').textContent = v.ref;
+    $('mP95').textContent = cm(v.metrics.p95_shift);
+    $('mMax').textContent = v.metrics.max_shift == null ? '–' : (v.metrics.max_shift >= 0 ? '+' : '') + cm(v.metrics.max_shift);
+    $('mChanged').textContent = n1(v.metrics.changed_pct, '%');
+    $('mTilt').textContent = v.scan.tilt_deg == null ? '–' : v.scan.tilt_deg.toFixed(2) + '°';
+    const ents = v.entities;
+    $('entCount').textContent = ents.length ? `${ents.length}` : '';
+    $('entities').innerHTML = ents.length ? ents.map((e, i) => `<div class="ent">
+        <span class="tag ${e.kind}">${e.kind.toUpperCase()}</span><b>#${i + 1}</b>
+        at <b>${e.range} m</b> · ${e.size.map(s => s.toFixed(2)).join(' × ')} m · ${e.points} pts
+        ${e.moved_m != null ? `<span class="muted"> · moved ${(e.moved_m * 100).toFixed(0)} cm</span>` : ''}
+        <div class="muted">centre x ${e.center[0]}, y ${e.center[1]}, z ${e.center[2]}</div></div>`).join('')
+      : '<div class="empty">No entities: area matches the reference.</div>';
+    drawView();
+  } catch (e) {
+    S.view = null; drawView(e.message);
+  }
+}
+
+const PROJ = {   // L2 frame: x forward, y left, z up -> screen (u right, v up)
+  top:   p => [-p[1], p[0]], front: p => [-p[1], p[2]], side: p => [p[0], p[2]],
+};
+const PROJ_IDX = { top: [[1, -1], [0, 1]], front: [[1, -1], [2, 1]], side: [[0, 1], [2, 1]] };
+
+function fitCam(cv) {
+  const pts = S.view.points, pr = PROJ_IDX[$('proj').value];
+  let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (let i = 0; i < pts.length; i += 3) {
+    const u = pts[i + pr[0][0]] * pr[0][1], v = pts[i + pr[1][0]] * pr[1][1];
+    if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+  }
+  const s = 0.9 * Math.min(cv.width / Math.max(u1 - u0, 0.5), cv.height / Math.max(v1 - v0, 0.5));
+  S.cam = { s, cu: (u0 + u1) / 2, cv: (v0 + v1) / 2 };
+}
+
+function drawView(msg) {
+  const cv = $('view'), dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#0b1014'; g.fillRect(0, 0, cv.width, cv.height);
+  if (!S.view) {
+    g.fillStyle = '#8696a3'; g.font = `${14 * dpr}px system-ui`; g.textAlign = 'center';
+    g.fillText(msg || 'Waiting for first scan…', cv.width / 2, cv.height / 2); return;
+  }
+  if (!S.cam) fitCam(cv);
+  const { s, cu, cv: cvv } = S.cam, W = cv.width, H = cv.height;
+  const X = u => W / 2 + (u - cu) * s, Y = v => H / 2 - (v - cvv) * s;
+  const proj = PROJ[$('proj').value], pr = PROJ_IDX[$('proj').value];
+
+  // grid every 0.5 m
+  const step = s > 150 ? 0.5 : s > 40 ? 1 : 5;
+  g.strokeStyle = '#1a242c'; g.lineWidth = 1; g.fillStyle = '#4a5864'; g.font = `${10 * dpr}px system-ui`;
+  for (let u = Math.floor((cu - W / 2 / s) / step) * step; u < cu + W / 2 / s; u += step) {
+    g.beginPath(); g.moveTo(X(u), 0); g.lineTo(X(u), H); g.stroke(); g.fillText((u * PROJ_IDX[$('proj').value][0][1] + 0).toFixed(1), X(u) + 2, H - 4);
+  }
+  for (let v = Math.floor((cvv - H / 2 / s) / step) * step; v < cvv + H / 2 / s; v += step) {
+    g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W, Y(v)); g.stroke(); g.fillText(v.toFixed(1), 2, Y(v) - 2);
+  }
+  // sensor origin
+  const o = proj([0, 0, 0]);
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(X(o[0]), Y(o[1]), 4 * dpr, 0, 7); g.fill();
+
+  // points: unchanged coloured by depth (hidden axis), changed in orange
+  const pts = S.view.points, ch = S.view.changed, n = pts.length / 3;
+  const hid = { top: 2, front: 0, side: 1 }[$('proj').value];
+  let d0 = 1e9, d1 = -1e9;
+  for (let i = 0; i < n; i++) { const d = pts[i * 3 + hid]; if (d < d0) d0 = d; if (d > d1) d1 = d; }
+  const r = Math.max(1, Math.min(3, s / 120)) * dpr;
+  for (let i = 0; i < n; i++) {
+    const u = pts[i * 3 + pr[0][0]] * pr[0][1], v = pts[i * 3 + pr[1][0]] * pr[1][1];
+    if (ch[i] === 1) continue;
+    const t = (pts[i * 3 + hid] - d0) / Math.max(d1 - d0, 1e-3);
+    g.fillStyle = ch[i] === 2 ? '#e8e05a' : `rgb(${40 + 60 * t | 0},${110 + 90 * t | 0},${120 + 60 * t | 0})`;
+    g.fillRect(X(u), Y(v), r, r);
+  }
+  g.fillStyle = '#ff7a3d';
+  for (let i = 0; i < n; i++) if (ch[i] === 1) {
+    const u = pts[i * 3 + pr[0][0]] * pr[0][1], v = pts[i * 3 + pr[1][0]] * pr[1][1];
+    g.fillRect(X(u), Y(v), r * 1.4, r * 1.4);
+  }
+  // entity boxes
+  S.view.entities.forEach((e, i) => {
+    const a = proj(e.min), b = proj(e.max);
+    const x0 = X(Math.min(a[0], b[0])), x1 = X(Math.max(a[0], b[0]));
+    const y0 = Y(Math.max(a[1], b[1])), y1 = Y(Math.min(a[1], b[1]));
+    g.strokeStyle = COL[e.kind] || '#fff'; g.lineWidth = 2 * dpr;
+    g.setLineDash(e.kind === 'removed' ? [5 * dpr, 4 * dpr] : []);
+    g.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6); g.setLineDash([]);
+    g.fillStyle = COL[e.kind]; g.font = `600 ${11 * dpr}px system-ui`;
+    g.fillText(`#${i + 1}`, x0, y0 - 6);
+  });
+  const AX = { top: 'up = X forward · left = +Y', front: 'looking from sensor · up = Z', side: 'right = X forward · up = Z' };
+  $('viewInfo').innerHTML = `${AX[$('proj').value]}<br>${n.toLocaleString()} points · ${(1 / s * 100 * dpr).toFixed(1)} cm/px`;
+}
+
+// pan & zoom
+(() => {
+  const cv = $('view'); let drag = null;
+  cv.addEventListener('wheel', e => {
+    if (!S.cam) return; e.preventDefault();
+    const dpr = window.devicePixelRatio || 1, f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const mx = e.offsetX * dpr, my = e.offsetY * dpr, W = cv.width, H = cv.height;
+    const u = S.cam.cu + (mx - W / 2) / S.cam.s, v = S.cam.cv - (my - H / 2) / S.cam.s;
+    S.cam.s *= f; S.cam.cu = u - (mx - W / 2) / S.cam.s; S.cam.cv = v + (my - H / 2) / S.cam.s;
+    drawView();
+  }, { passive: false });
+  cv.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY]; cv.style.cursor = 'grabbing'; });
+  window.addEventListener('mouseup', () => { drag = null; cv.style.cursor = 'grab'; });
+  window.addEventListener('mousemove', e => {
+    if (!drag || !S.cam) return;
+    const dpr = window.devicePixelRatio || 1;
+    S.cam.cu -= (e.clientX - drag[0]) * dpr / S.cam.s; S.cam.cv += (e.clientY - drag[1]) * dpr / S.cam.s;
+    drag = [e.clientX, e.clientY]; drawView();
+  });
+})();
+
+// ----------------------------------------------------------------- chart --
+function drawChart() {
+  const cv = $('chart'), dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height, P = 36 * dpr;
+  g.clearRect(0, 0, W, H);
+  const key = $('metric').value, scale = key.includes('shift') ? 100 : 1;
+  const d = S.scans.filter(r => r.ok && r[key] != null).map(r => [r.ts, r[key] * scale]).reverse();
+  g.font = `${11 * dpr}px system-ui`; g.fillStyle = '#8696a3';
+  if (d.length < 2) { g.textAlign = 'center'; g.fillText('Need at least 2 scans', W / 2, H / 2); return; }
+  const t0 = d[0][0], t1 = d[d.length - 1][0];
+  let y0 = Math.min(0, ...d.map(p => p[1])) * 1.15, y1 = Math.max(0, ...d.map(p => p[1])) * 1.15;
+  if (y1 - y0 < 1e-6) y1 = y0 + 1;
+  const X = t => P + (t - t0) / (t1 - t0) * (W - P - 12 * dpr), Y = v => H - P + 8 * dpr - (v - y0) / (y1 - y0) * (H - P - 8 * dpr);
+  g.strokeStyle = '#26313a'; g.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {
+    const v = y0 + (y1 - y0) * k / 4;
+    g.beginPath(); g.moveTo(P, Y(v)); g.lineTo(W, Y(v)); g.stroke();
+    g.textAlign = 'right'; g.fillText((Math.abs(v) < 1e-9 ? 0 : v).toFixed(Math.abs(v) < 10 ? 1 : 0), P - 6 * dpr, Y(v) + 4 * dpr);
+  }
+  g.textAlign = 'left'; g.fillText(fmtT(t0), P, H - 6 * dpr);
+  g.textAlign = 'right'; g.fillText(fmtT(t1), W - 4, H - 6 * dpr);
+  g.strokeStyle = '#4fb3a9'; g.lineWidth = 2 * dpr; g.beginPath();
+  d.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke();
+  g.fillStyle = '#4fb3a9';
+  d.forEach(p => { g.beginPath(); g.arc(X(p[0]), Y(p[1]), 2.5 * dpr, 0, 7); g.fill(); });
+}
+
+// ---------------------------------------------------------------- events --
+$('tabs').addEventListener('click', e => {
+  const l = e.target.dataset.l; if (!l || l === S.lidar) return;
+  S.lidar = l; S.selected = null; S.view = null; S.newest = undefined; refreshStatus();
+});
+$('history').addEventListener('click', e => {
+  const tr = e.target.closest('tr.row'); if (!tr) return;
+  if (tr.dataset.c === '0') { alertBox('That scan\'s point cloud was pruned; only its numbers are kept.'); return; }
+  selectScan(+tr.dataset.id);
+});
+$('ref').addEventListener('change', () => S.selected && selectScan(S.selected));
+$('proj').addEventListener('change', () => { S.cam = null; drawView(); });
+$('resetView').addEventListener('click', () => { S.cam = null; drawView(); });
+$('metric').addEventListener('change', drawChart);
+$('interval').addEventListener('change', async e => {
+  await post('/api/settings', { interval_minutes: +e.target.value }); refreshStatus();
+});
+$('scanNow').addEventListener('click', async () => {
+  $('scanNow').disabled = true;
+  try { await post('/api/scan_now'); } catch (e) { alertBox(e.message); }
+  setTimeout(refreshStatus, 500);
+});
+$('setBaseline').addEventListener('click', async () => {
+  if (!S.selected) return;
+  try { await post('/api/baseline', { scan_id: S.selected }); await refreshStatus(); await refreshHistory(); }
+  catch (e) { alertBox(e.message); }
+});
+function alertBox(m) { $('alert').style.display = 'block'; $('alert').textContent = m; }
+window.addEventListener('resize', () => { drawView(); drawChart(); });
+
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

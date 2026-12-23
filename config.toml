@@ -1,0 +1,62 @@
+# LiDAR Area Monitor configuration
+# Lengths in metres, times in seconds unless stated.
+
+[general]
+data_dir = "~/lidar-data"          # scans + history database
+interval_minutes = 15              # default scan interval (also changeable in the UI)
+keep_scans = 500                   # point clouds kept per LiDAR (metrics are kept forever)
+web_host = "0.0.0.0"
+web_port = 8080
+capture_bin = "capture/bin/lidar_capture"
+simulate = false                   # true = fake data, no LiDAR needed
+
+[capture]
+warmup_s = 3                       # let the motor reach speed before recording
+seconds = 10                       # how long to accumulate points per scan
+timeout_s = 15                     # give up if the LiDAR sends nothing
+stop_between_scans = true          # stop the motor between scans (saves power + motor wear)
+
+[processing]
+range_min = 0.10
+range_max = 30.0
+voxel_size = 0.05                  # 5 cm grid used to average and de-noise points
+voxel_min_points = 1               # raise to 2-3 if you see dust/rain speckle
+change_threshold = 0.08            # a point is "changed" if nothing in the reference is within 8 cm
+cluster_distance = 0.15            # changed points closer than this belong to one entity
+entity_min_points = 20
+entity_min_size = 0.10             # ignore entities smaller than 10 cm
+entity_max = 50
+match_distance = 0.6               # entity counted as "persisting" if it moved less than this
+alert_tilt_deg = 0.5               # sensor mount moved
+alert_shift_m = 0.02               # alert when 20 cm surface patches move more than this
+patch_size = 0.20                  # surface patch size for averaging displacement
+patch_min_points = 10              # patches with fewer points are ignored
+patch_max_rms = 0.015              # skip patches that are not flat (edges, poles, plants)
+
+# One block per LiDAR. Every L2 ships as 192.168.1.62, so give each its own IP
+# and its own Pi port with capture/bin/set_lidar_ip before enabling the next.
+[[lidar]]
+name = "L2-A"
+ip = "192.168.1.62"
+port = 6101                        # LiDAR's UDP port (factory default)
+local_ip = "192.168.1.2"           # the Pi's address on the LiDAR network
+local_port = 6201                  # port the LiDAR sends to
+enabled = true
+# Optional crop box in the LiDAR's own frame (x forward, y left, z up):
+# roi = { x_min = 0.2, x_max = 3.0, y_min = -4.0, y_max = 4.0, z_min = -1.5, z_max = 3.0 }
+
+[[lidar]]
+name = "L2-B"
+ip = "192.168.1.63"
+port = 6101
+local_ip = "192.168.1.2"
+local_port = 6202
+enabled = false
+
+[[lidar]]
+name = "L2-C"
+ip = "192.168.1.64"
+port = 6101
+local_ip = "192.168.1.2"
+local_port = 6203
+enabled = false

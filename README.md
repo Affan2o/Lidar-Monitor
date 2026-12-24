@@ -35,6 +35,10 @@ python monitor/app.py --simulate --scan-on-start
 Then open <http://localhost:8080>.
 
 ## Hardware
+<img width="1599" height="899" alt="image" src="https://github.com/user-attachments/assets/358f2cd7-1ee3-4988-aa68-1911c05e2e84" />
+
+<img width="899" height="1599" alt="image" src="https://github.com/user-attachments/assets/416f59db-c2ea-4d8e-a787-9f25066d893f" />
+
 
 - Unitree L2 LiDAR (one or more), each with its own 12 V supply
 - Raspberry Pi 3B+ running a **64-bit** OS
